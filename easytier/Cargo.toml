@@ -82,7 +82,7 @@ rustls = { version = "0.23.0", features = [
 rcgen = { version = "0.12.1", optional = true }
 
 # for websocket
-tokio-websockets = { version = "0.8", optional = true, features = [
+tokio-websockets = { version = "0.13", optional = true, features = [
     "rustls-webpki-roots",
     "client",
     "server",

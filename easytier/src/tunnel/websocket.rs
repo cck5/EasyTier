@@ -59,6 +59,35 @@ async fn map_from_ws_message(
     )))
 }
 
+fn update_remote_addr_from_headers<B>(info: &mut TunnelInfo, request: &http::Request<B>) {
+    const X_REAL_IP: http::header::HeaderName = http::header::HeaderName::from_static("x-real-ip");
+    const X_FORWARDED_FOR: http::header::HeaderName =
+        http::header::HeaderName::from_static("x-forwarded-for");
+
+    let real_ip = request
+        .headers()
+        .get(X_REAL_IP)
+        .and_then(|h| h.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            request
+                .headers()
+                .get(X_FORWARDED_FOR)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|forwarded| forwarded.split(',').next())
+                .map(|ip| ip.trim().to_string())
+        });
+
+    if let Some(ip) = real_ip {
+        let valid =
+            ip.parse::<std::net::SocketAddr>().is_ok() || ip.parse::<std::net::IpAddr>().is_ok();
+        if valid {
+            info.remote_addr =
+                Some(super::build_url_from_socket_addr(&ip, &info.tunnel_type).into());
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct WSTunnelListener {
     addr: url::Url,
@@ -74,7 +103,7 @@ impl WSTunnelListener {
     }
 
     async fn try_accept(&self, stream: TcpStream) -> Result<Box<dyn Tunnel>, TunnelError> {
-        let info = TunnelInfo {
+        let mut info = TunnelInfo {
             tunnel_type: self.addr.scheme().to_owned(),
             local_addr: Some(self.local_url().into()),
             remote_addr: Some(
@@ -98,7 +127,11 @@ impl WSTunnelListener {
             let acceptor = TlsAcceptor::from(Arc::new(config));
 
             let stream = acceptor.accept(stream).await?;
-            let (write, read) = server_bulder.accept(stream).await?.split();
+            let (request, ws_stream) = server_bulder.accept(stream).await?;
+
+            let (write, read) = ws_stream.split();
+
+            update_remote_addr_from_headers(&mut info, &request);
 
             Box::new(TunnelWrapper::new(
                 read.filter_map(map_from_ws_message),
@@ -106,7 +139,11 @@ impl WSTunnelListener {
                 Some(info),
             ))
         } else {
-            let (write, read) = server_bulder.accept(stream).await?.split();
+            let (request, ws_stream) = server_bulder.accept(stream).await?;
+            let (write, read) = ws_stream.split();
+
+            update_remote_addr_from_headers(&mut info, &request);
+
             Box::new(TunnelWrapper::new(
                 read.filter_map(map_from_ws_message),
                 write.with(sink_from_zc_packet),
